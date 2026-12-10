@@ -52,6 +52,9 @@ VEOLIA_PORTALS: dict[str, VeoliaPortal] = {
         client_id="54e8dri103e65defj6p67eolli",  # Eau de Perpignan Méditerranée Métropole
         backend_url="https://prd-ael-sirius-pmm-backend.istefr.fr",
     ),
+    "valyo.monespace.eau.veolia.fr": VeoliaPortal(
+        client_id="r8eglfhksjhp6v1b0qehbb375",  # Valyo
+    ),
 }
 
 # Backward-compatible mapping hostname -> client_id (kept for consumers that
