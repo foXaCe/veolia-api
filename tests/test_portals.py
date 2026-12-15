@@ -38,6 +38,12 @@ def test_get_portal_atlantic_eau_uses_default_backend():
     assert portal.client_id != VEOLIA_PORTALS["eau.veolia.fr"].client_id
 
 
+def test_get_portal_valyo_uses_default_backend():
+    portal = get_portal("valyo.monespace.eau.veolia.fr")
+    assert portal.backend_url == DEFAULT_BACKEND_URL
+    assert portal.client_id != VEOLIA_PORTALS["eau.veolia.fr"].client_id
+
+
 def test_get_portal_unknown_raises():
     with pytest.raises(ValueError, match="Unknown Veolia portal"):
         get_portal("nope.example")
