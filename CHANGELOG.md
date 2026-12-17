@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Support for the Valyo portal (`valyo.monespace.eau.veolia.fr`), using its
+  own Cognito client ID on the shared Veolia backend.
+
 ## [2.6.0] - 2026-09-08
 
 ### Added
