@@ -10,6 +10,7 @@ _SUBCLASSES = [
     "VeoliaAPIInvalidCredentialsError",
     "VeoliaAPITokenError",
     "VeoliaAPIChallengeError",
+    "VeoliaAPIChallengeCodeError",
     "VeoliaAPIConnectionError",
     "VeoliaAPIResponseError",
     "VeoliaAPIGetDataError",
@@ -38,3 +39,19 @@ def test_challenge_error_carries_the_challenge_name():
 
     assert exc.challenge_name == "SMS_MFA"
     assert "SMS_MFA" in str(exc)
+
+
+def test_challenge_error_carries_the_session_and_parameters():
+    exc = exceptions.VeoliaAPIChallengeError(
+        "SMS_MFA",
+        "s-1",
+        {"CODE_DELIVERY_DELIVERY_MEDIUM": "SMS"},
+    )
+
+    assert exc.session == "s-1"
+    assert exc.parameters == {"CODE_DELIVERY_DELIVERY_MEDIUM": "SMS"}
+
+
+def test_challenge_code_error_tells_an_expired_session():
+    assert exceptions.VeoliaAPIChallengeCodeError("x", expired=True).expired
+    assert not exceptions.VeoliaAPIChallengeCodeError("x", expired=False).expired

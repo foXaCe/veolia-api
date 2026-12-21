@@ -10,7 +10,9 @@ import aiohttp
 import pytest
 
 from tests.conftest import COGNITO_OK, ESPACE_CLIENT_OK, FACTURATION_OK
+from veolia_api import VeoliaAPI
 from veolia_api.exceptions import (
+    VeoliaAPIChallengeCodeError,
     VeoliaAPIChallengeError,
     VeoliaAPIInvalidCredentialsError,
     VeoliaAPITokenError,
@@ -296,3 +298,184 @@ async def test_cognito_challenge_raises_challenge_error(api, mock_session):
         await api.login()
 
     assert excinfo.value.challenge_name == "SMS_MFA"
+
+
+CHALLENGE = {
+    "ChallengeName": "SMS_MFA",
+    "Session": "s-1",
+    "ChallengeParameters": {"USER_ID_FOR_SRP": "user-sub"},
+}
+
+
+async def test_challenge_error_carries_what_answering_needs(api, mock_session):
+    mock_session.add("POST", COGNITO_URL, payload=CHALLENGE)
+
+    with pytest.raises(VeoliaAPIChallengeError) as excinfo:
+        await api.login()
+
+    assert excinfo.value.session == "s-1"
+    assert excinfo.value.parameters == {"USER_ID_FOR_SRP": "user-sub"}
+
+
+async def test_respond_to_challenge_signs_in_with_the_code(api, mock_session):
+    challenge = VeoliaAPIChallengeError("SMS_MFA", "s-1", {"USER_ID_FOR_SRP": "sub"})
+    mock_session.add(
+        "POST",
+        COGNITO_URL,
+        payload={
+            "AuthenticationResult": {
+                "AccessToken": "test-token",
+                "ExpiresIn": 3600,
+                "RefreshToken": "kept-refresh",
+            },
+        },
+    )
+    mock_session.add("GET", ESPACE_CLIENT_URL, payload=ESPACE_CLIENT_OK)
+    mock_session.add("GET", FACTURATION_URL, payload=FACTURATION_OK)
+
+    assert await api.respond_to_challenge(challenge, " 123456 ") is True
+
+    (call,) = mock_session.calls_matching("cognito-idp")
+    assert call[2]["headers"]["x-amz-target"].endswith("RespondToAuthChallenge")
+    assert call[2]["json"] == {
+        "ClientId": api._client_id,
+        "ChallengeName": "SMS_MFA",
+        "Session": "s-1",
+        "ChallengeResponses": {"USERNAME": "sub", "SMS_MFA_CODE": "123456"},
+    }
+    assert api.account_data.id_abonnement == "123"
+    assert api.refresh_token == "kept-refresh"
+
+
+async def test_respond_to_challenge_falls_back_to_the_username(api, mock_session):
+    add_login_mocks(mock_session)
+
+    await api.respond_to_challenge(VeoliaAPIChallengeError("SMS_MFA", "s-1"), "1")
+
+    payload = cognito_payload(mock_session)
+    assert payload["ChallengeResponses"]["USERNAME"] == "alice@example.test"
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expired"),
+    [
+        ("CodeMismatchException", False),
+        ("ExpiredCodeException", True),
+        ("NotAuthorizedException", True),
+    ],
+)
+async def test_refused_challenge_code_raises(api, mock_session, error_type, expired):
+    mock_session.add(
+        "POST",
+        COGNITO_URL,
+        status=400,
+        payload={"__type": error_type, "message": "nope"},
+    )
+
+    with pytest.raises(VeoliaAPIChallengeCodeError) as excinfo:
+        await api.respond_to_challenge(
+            VeoliaAPIChallengeError("SMS_MFA", "s-1"),
+            "000000",
+        )
+
+    assert excinfo.value.expired is expired
+
+
+async def test_other_cognito_error_on_a_challenge_answer(api, mock_session):
+    mock_session.add(
+        "POST",
+        COGNITO_URL,
+        status=400,
+        payload={"__type": "InternalErrorException", "message": "boom"},
+    )
+
+    with pytest.raises(VeoliaAPITokenError):
+        await api.respond_to_challenge(VeoliaAPIChallengeError("SMS_MFA", "s"), "1")
+
+
+@pytest.mark.parametrize(
+    "challenge",
+    [
+        VeoliaAPIChallengeError("NEW_PASSWORD_REQUIRED", "s-1"),
+        VeoliaAPIChallengeError("SMS_MFA", None),
+    ],
+)
+async def test_unanswerable_challenge_is_raised_back(api, mock_session, challenge):
+    with pytest.raises(VeoliaAPIChallengeError):
+        await api.respond_to_challenge(challenge, "123456")
+
+    assert mock_session.requests == []
+
+
+async def test_password_client_renews_through_the_kept_refresh_token(
+    api,
+    mock_session,
+):
+    """After a sign-in the password is spared until the refresh token expires."""
+    api._refresh_token = "kept-refresh"
+    mock_session.add("POST", COGNITO_URL, payload=COGNITO_OK)
+
+    await api._get_access_token()
+
+    assert cognito_payload(mock_session)["AuthFlow"] == "REFRESH_TOKEN_AUTH"
+
+
+async def test_password_client_falls_back_once_the_refresh_token_expires(
+    api,
+    mock_session,
+):
+    api._refresh_token = "expired-refresh"
+    mock_session.add(
+        "POST",
+        COGNITO_URL,
+        status=400,
+        payload={"__type": "NotAuthorizedException", "message": "expired"},
+    )
+    mock_session.add("POST", COGNITO_URL, payload=COGNITO_OK)
+
+    await api._get_access_token()
+
+    flows = [c[2]["json"]["AuthFlow"] for c in mock_session.calls_matching("cognito")]
+    assert flows == ["REFRESH_TOKEN_AUTH", "USER_PASSWORD_AUTH"]
+    assert api.refresh_token is None
+    assert api.account_data.access_token == "test-token"
+
+
+async def test_password_sign_in_keeps_the_returned_refresh_token(api, mock_session):
+    mock_session.add(
+        "POST",
+        COGNITO_URL,
+        payload={
+            "AuthenticationResult": {
+                "AccessToken": "t",
+                "ExpiresIn": 3600,
+                "RefreshToken": "fresh",
+            },
+        },
+    )
+
+    await api._get_access_token()
+
+    assert api.refresh_token == "fresh"
+
+
+async def test_client_given_both_falls_back_to_the_password(mock_session):
+    """A token kept from an answered challenge, beside the password."""
+    both = VeoliaAPI(
+        "alice@example.test",
+        "secret",
+        mock_session,
+        refresh_token="kept-refresh",
+    )
+    mock_session.add(
+        "POST",
+        COGNITO_URL,
+        status=400,
+        payload={"__type": "NotAuthorizedException", "message": "expired"},
+    )
+    mock_session.add("POST", COGNITO_URL, payload=COGNITO_OK)
+
+    await both._get_access_token()
+
+    flows = [c[2]["json"]["AuthFlow"] for c in mock_session.calls_matching("cognito")]
+    assert flows == ["REFRESH_TOKEN_AUTH", "USER_PASSWORD_AUTH"]

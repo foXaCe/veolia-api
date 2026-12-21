@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `VeoliaAPI.respond_to_challenge(challenge, code)` answers the `SMS_MFA`
+  challenge adaptive authentication raises on a password sign-in. Veolia may
+  deliver that code by e-mail (a "suspicious activity" notice) rather than by
+  SMS; either way it is valid for the challenge session, at most 15 minutes.
+  `VeoliaAPIChallengeError` now carries the `session` and `parameters` needed
+  to answer it, and a refused code raises `VeoliaAPIChallengeCodeError`
+  (`expired` tells a stale session from a mistyped code).
+- `VeoliaAPI.refresh_token` exposes the refresh token handed back by the last
+  sign-in.
+- Support for the Eaux de Dinan portal
+  (`eaux-de-dinan.monespace.eau.veolia.fr`).
+
+### Changed
+
+- A client built on a password now renews its access token through the
+  refresh token its sign-in returned, and only falls back to the password once
+  that token expires. This spares the repeated password sign-ins adaptive
+  authentication challenges.
+
 ## [2.7.0] - 2026-12-17
 
 ### Added
