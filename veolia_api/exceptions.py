@@ -20,18 +20,39 @@ class VeoliaAPIChallengeError(VeoliaAPIError):
 
     Portals behind Cognito's adaptive authentication answer an unrecognised
     context with a challenge (``SMS_MFA`` in practice) rather than tokens.
-    On accounts migrated to such a portal the pool's ``phone_number`` is an
-    unverified placeholder, so the code never arrives and the challenge can
-    never be answered: authenticating with a refresh token is the way in.
+    The code does not always travel by SMS: on accounts whose pool
+    ``phone_number`` is an unverified placeholder, Veolia sends it by e-mail
+    as a "suspicious activity" notice. Either way it can be answered with
+    ``VeoliaAPI.respond_to_challenge`` while ``session`` is still valid
+    (Cognito keeps a challenge session for at most 15 minutes). A refresh
+    token remains the other way in.
     """
 
-    def __init__(self, challenge_name: str) -> None:
-        """Record which challenge Cognito demanded."""
+    def __init__(
+        self,
+        challenge_name: str,
+        session: str | None = None,
+        parameters: dict[str, str] | None = None,
+    ) -> None:
+        """Record which challenge Cognito demanded, and how to answer it."""
         self.challenge_name = challenge_name
-        super().__init__(
-            f"Cognito demanded the {challenge_name} challenge, "
-            "which this client cannot answer",
-        )
+        self.session = session
+        self.parameters: dict[str, str] = dict(parameters or {})
+        super().__init__(f"Cognito demanded the {challenge_name} challenge")
+
+
+class VeoliaAPIChallengeCodeError(VeoliaAPIError):
+    """The code given to answer a challenge was refused.
+
+    ``expired`` tells a stale challenge session (the sign-in has to start
+    over, which sends a new code) from a mistyped code (the same session can
+    be answered again).
+    """
+
+    def __init__(self, message: str, *, expired: bool) -> None:
+        """Record whether the challenge session itself has expired."""
+        self.expired = expired
+        super().__init__(message)
 
 
 class VeoliaAPIConnectionError(VeoliaAPIError):

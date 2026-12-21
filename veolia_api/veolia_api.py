@@ -29,6 +29,7 @@ from .constants import (
     ConsumptionType,
 )
 from .exceptions import (
+    VeoliaAPIChallengeCodeError,
     VeoliaAPIChallengeError,
     VeoliaAPIConnectionError,
     VeoliaAPIGetDataError,
@@ -94,6 +95,36 @@ def _raise_first_exception(results: Iterable[object]) -> None:
             raise result
 
 
+def _raise_cognito_error(token_data: dict[str, Any], *, answering: bool) -> None:
+    """Raise the exception matching a Cognito error body.
+
+    ``answering`` marks a challenge answer, whose refusals are about the code
+    or the challenge session rather than the credentials.
+    """
+    error_type = str(token_data.get("__type", "")).rsplit("#", 1)[-1]
+    message = str(token_data.get("message", "Unknown error"))
+    if answering:
+        if error_type == "CodeMismatchException":
+            raise VeoliaAPIChallengeCodeError(message, expired=False)
+        if error_type in ("ExpiredCodeException", "NotAuthorizedException"):
+            # Cognito reports a stale challenge session as
+            # NotAuthorizedException ("Invalid session for the user").
+            raise VeoliaAPIChallengeCodeError(message, expired=True)
+    if error_type in ("NotAuthorizedException", "UserNotFoundException"):
+        raise VeoliaAPIInvalidCredentialsError(
+            token_data.get("message", "Invalid credentials"),
+        )
+    raise VeoliaAPITokenError("Token API call error: " + message)
+
+
+# The ChallengeResponses key carrying the code, per answerable challenge.
+_CHALLENGE_CODE_KEYS: Final[dict[str, str]] = {
+    "SMS_MFA": "SMS_MFA_CODE",
+    "EMAIL_OTP": "EMAIL_OTP_CODE",
+    "SOFTWARE_TOKEN_MFA": "SOFTWARE_TOKEN_MFA_CODE",
+}
+
+
 class VeoliaAPI:
     """Veolia API client."""
 
@@ -118,6 +149,8 @@ class VeoliaAPI:
                 ``VEOLIA_PORTALS``). Defaults to the national portal.
             refresh_token: Cognito refresh token, authenticating through
                 ``REFRESH_TOKEN_AUTH`` instead of the username and password.
+                Given together with them, it is tried first and the password
+                takes over once it expires (see ``refresh_token``).
                 The way in for a portal whose adaptive authentication answers
                 password sign-ins with an unanswerable challenge — see
                 ``VeoliaAPIChallengeError``. A bootstrap tool, not a lasting
@@ -127,6 +160,11 @@ class VeoliaAPI:
         self.username = username
         self.password = password
         self._refresh_token = refresh_token
+        # A client built on a refresh token alone has no password to fall
+        # back on. One with a password renews through the refresh token it is
+        # given, or the one its sign-in hands back, and falls back to the
+        # password once that token expires.
+        self._token_only = refresh_token is not None and not (username and password)
         portal = get_portal(portal_url)
         self._client_id = portal.client_id
         self._backend_url = portal.backend_url
@@ -319,6 +357,8 @@ class VeoliaAPI:
             req_headers["Content-Type"] = "application/x-amz-json-1.1"
             req_headers["x-amz-target"] = (
                 "AWSCognitoIdentityProviderService.InitiateAuth"
+                if "AuthFlow" in login_json
+                else "AWSCognitoIdentityProviderService.RespondToAuthChallenge"
             )
             kwargs["json"] = login_json
 
@@ -355,7 +395,7 @@ class VeoliaAPI:
         """
         _LOGGER.info("Logging in...")
 
-        if self._refresh_token is None:
+        if not self._token_only:
             email_regex = r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$"
             if not self.username or not self.password:
                 raise VeoliaAPIInvalidCredentialsError("Missing username or password")
@@ -443,33 +483,108 @@ class VeoliaAPI:
         authenticating when that token expires. What makes the detour worth it
         is that Cognito's risk score warms up as an address keeps presenting
         valid tokens, after which the password is accepted again.
+
+        A client built on a password keeps the refresh token each sign-in
+        hands back and renews through it first: that spares the password
+        sign-ins adaptive authentication would challenge again. Once the token
+        expires, the password takes over.
         """
-        token_url = f"{LOGIN_URL}"
-        _LOGGER.debug("Requesting access token...")
         if self._refresh_token is not None:
-            # _send_request sets an Authorization header as soon as an access
-            # token is present: presenting the expired one to Cognito while
-            # asking it for a new one makes no sense.
-            self.account_data.access_token = None
-            json_payload = {
-                "ClientId": self._client_id,
-                "AuthFlow": "REFRESH_TOKEN_AUTH",
-                "AuthParameters": {"REFRESH_TOKEN": self._refresh_token},
-            }
-        else:
-            json_payload = {
+            try:
+                await self._authenticate(
+                    {
+                        "ClientId": self._client_id,
+                        "AuthFlow": "REFRESH_TOKEN_AUTH",
+                        "AuthParameters": {"REFRESH_TOKEN": self._refresh_token},
+                    },
+                )
+            except VeoliaAPIInvalidCredentialsError:
+                if self._token_only:
+                    raise
+                # The kept refresh token expired: sign in with the password.
+                _LOGGER.debug("Refresh token rejected, using the password")
+                self._refresh_token = None
+            else:
+                return
+
+        await self._authenticate(
+            {
                 "ClientId": self._client_id,
                 "AuthFlow": "USER_PASSWORD_AUTH",
                 "AuthParameters": {
                     "USERNAME": self.username,
                     "PASSWORD": self.password,
                 },
-            }
+            },
+        )
 
+    @property
+    def refresh_token(self) -> str | None:
+        """The Cognito refresh token the client currently renews through.
+
+        Set after a password sign-in or an answered challenge, so a caller can
+        keep it and build a later client without signing in again.
+        """
+        return self._refresh_token
+
+    async def respond_to_challenge(
+        self,
+        challenge: VeoliaAPIChallengeError,
+        code: str,
+    ) -> bool:
+        """Answer a sign-in challenge with the code Veolia sent, then log in.
+
+        Returns what ``login`` would: whether account discovery completed.
+
+        Raises:
+            VeoliaAPIChallengeCodeError: the code was refused, or the
+                challenge session expired (``expired``) and the sign-in has to
+                start over.
+            VeoliaAPIChallengeError: the challenge cannot be answered with a
+                code, or Cognito followed up with another challenge.
+
+        """
+        response_key = _CHALLENGE_CODE_KEYS.get(challenge.challenge_name)
+        if response_key is None or not challenge.session:
+            raise VeoliaAPIChallengeError(
+                challenge.challenge_name,
+                challenge.session,
+                challenge.parameters,
+            )
+        username = challenge.parameters.get("USER_ID_FOR_SRP") or self.username
+        await self._authenticate(
+            {
+                "ClientId": self._client_id,
+                "ChallengeName": challenge.challenge_name,
+                "Session": challenge.session,
+                "ChallengeResponses": {
+                    "USERNAME": username,
+                    response_key: code.strip(),
+                },
+            },
+        )
+        await self._get_client_data()
+        if self._account_data_complete():
+            _LOGGER.info("Login successful")
+            return True
+        return False
+
+    async def _authenticate(self, payload: dict[str, Any]) -> None:
+        """Run one Cognito call (sign-in or challenge answer) and keep the tokens.
+
+        ``REFRESH_TOKEN_AUTH`` is not a sign-in flow, so Cognito never
+        risk-scores it and never answers it with a challenge: a token obtained
+        once from a context it already trusts authenticates from any address.
+        """
+        _LOGGER.debug("Requesting access token...")
+        # _send_request sets an Authorization header as soon as an access
+        # token is present: presenting the expired one to Cognito while asking
+        # it for a new one makes no sense.
+        self.account_data.access_token = None
         response = await self._send_request(
-            url=token_url,
+            url=LOGIN_URL,
             method=POST,
-            login_json=json_payload,
+            login_json=payload,
         )
 
         try:
@@ -487,20 +602,17 @@ class VeoliaAPI:
             )
 
         if response.status != HTTPStatus.OK:
-            error_type = token_data.get("__type", "")
-            if error_type in ("NotAuthorizedException", "UserNotFoundException"):
-                raise VeoliaAPIInvalidCredentialsError(
-                    token_data.get("message", "Invalid credentials"),
-                )
-            raise VeoliaAPITokenError(
-                "Token API call error: " + token_data.get("message", "Unknown error"),
-            )
+            _raise_cognito_error(token_data, answering="ChallengeName" in payload)
 
         if challenge := token_data.get("ChallengeName"):
             # A 200 carrying a challenge instead of tokens is not a failure of
             # the credentials: it is adaptive authentication asking for a
             # second factor, which is reported for what it is.
-            raise VeoliaAPIChallengeError(challenge)
+            raise VeoliaAPIChallengeError(
+                challenge,
+                token_data.get("Session"),
+                token_data.get("ChallengeParameters"),
+            )
 
         authentication_result = token_data.get("AuthenticationResult")
         if not authentication_result:
@@ -509,6 +621,10 @@ class VeoliaAPI:
         self.account_data.access_token = authentication_result.get("AccessToken")
         if not self.account_data.access_token:
             raise VeoliaAPITokenError("Access token not found")
+
+        if new_refresh := authentication_result.get("RefreshToken"):
+            # Only sign-ins hand one back; REFRESH_TOKEN_AUTH keeps the old one.
+            self._refresh_token = new_refresh
 
         expires_in = authentication_result.get("ExpiresIn")
         if not expires_in:
