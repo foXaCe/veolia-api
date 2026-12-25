@@ -55,6 +55,9 @@ VEOLIA_PORTALS: dict[str, VeoliaPortal] = {
     "valyo.monespace.eau.veolia.fr": VeoliaPortal(
         client_id="r8eglfhksjhp6v1b0qehbb375",  # Valyo
     ),
+    "odici.monespace.eau.veolia.fr": VeoliaPortal(
+        client_id="3nf1o8d5bdf243l71m4gb60bg0",  # Odici
+    ),
     "eaux-de-dinan.monespace.eau.veolia.fr": VeoliaPortal(
         client_id="60ou1e3jfbtfo5a5duucf6vu64",  # Eaux de Dinan
     ),
