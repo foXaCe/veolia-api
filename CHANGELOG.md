@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Support for the Odici portal (`odici.monespace.eau.veolia.fr`).
+- Support for the SOBASS portal (`sobass.monespace.eau.veolia.fr`).
+
 ## [2.8.0] - 2026-12-21
 
 ### Added

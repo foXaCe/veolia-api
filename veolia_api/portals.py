@@ -61,6 +61,9 @@ VEOLIA_PORTALS: dict[str, VeoliaPortal] = {
     "eaux-de-dinan.monespace.eau.veolia.fr": VeoliaPortal(
         client_id="60ou1e3jfbtfo5a5duucf6vu64",  # Eaux de Dinan
     ),
+    "sobass.monespace.eau.veolia.fr": VeoliaPortal(
+        client_id="433kr2k9n661mnvr0io3g3a3vb",  # SOBASS (Bassin d'Arcachon Sud)
+    ),
 }
 
 # Backward-compatible mapping hostname -> client_id (kept for consumers that
