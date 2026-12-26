@@ -89,6 +89,7 @@ client_api = VeoliaAPI("your@email.com", "password", session, portal_url="www.ea
 | `eaudetm.monespace.eau.veolia.fr` | Eau de Toulouse Métropole               | default  |
 | `atlantic-eau.monespace.eau.veolia.fr` | Atlantic'eau (Loire-Atlantique)   | default  |
 | `odici.monespace.eau.veolia.fr`   | Odici (Villefranche Beaujolais Saône)   | default  |
+| `sobass.monespace.eau.veolia.fr`  | SOBASS (Bassin d'Arcachon Sud)          | default  |
 | `www.ea-pm.fr`                    | Eau de Perpignan Méditerranée Métropole | dedicated |
 
 You can resolve a commune name to its portal at setup time:
