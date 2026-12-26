@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-26
+
 ### Added
 
 - Support for the Odici portal (`odici.monespace.eau.veolia.fr`).
@@ -252,7 +254,8 @@ Releases prior to the `veolia-api-foxace` fork are tracked in the git tags of
 this repository and in the upstream project
 [`Jezza34000/veolia-api`](https://github.com/Jezza34000/veolia-api).
 
-[Unreleased]: https://github.com/foXaCe/veolia-api/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/foXaCe/veolia-api/compare/v2.9.0...HEAD
+[2.9.0]: https://github.com/foXaCe/veolia-api/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/foXaCe/veolia-api/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/foXaCe/veolia-api/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/foXaCe/veolia-api/compare/v2.5.1...v2.6.0
